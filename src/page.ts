@@ -796,6 +796,18 @@ export const PAGE = `<!doctype html>
     logLink.style.display = "none";
     logLink.onclick = function () { showLog(a.id); };
     acts.appendChild(btn);
+    // Installed apps on the local host: check official sources for a newer
+    // release and upgrade in place, in a temporary AI session.
+    var upBtn = null;
+    if (a.upgradable) {
+      upBtn = el("button", null, "Upgrade");
+      upBtn.setAttribute("aria-label", "Upgrade " + a.name + " on " + targetLabel());
+      upBtn.onclick = function () {
+        var cur = state.rows[a.id];
+        openModelPicker("upgrade", cur ? cur.app : a);
+      };
+      acts.appendChild(upBtn);
+    }
     acts.appendChild(logLink);
     if (a.custom) {
       var editBtn = el("button", null, "Edit");
@@ -811,7 +823,7 @@ export const PAGE = `<!doctype html>
     row.appendChild(acts);
 
     state.rows[a.id] = {
-      app: a, row: row, badge: badge, ver: ver, btn: btn, why: why,
+      app: a, row: row, badge: badge, ver: ver, btn: btn, upBtn: upBtn, why: why,
       logLink: logLink, fill: fill
     };
     if (a.custom) renderFill(a.id);
@@ -943,6 +955,7 @@ export const PAGE = `<!doctype html>
       r.logLink.title = job.label;
     }
     r.btn.disabled = running || !r.app.actionable;
+    if (r.upBtn) r.upBtn.disabled = running;
     if (job && state.logApp === appId) renderLog(job);
   }
 
@@ -1040,6 +1053,22 @@ export const PAGE = `<!doctype html>
       ? "The lookup runs in a temporary AI session on this account and model. Only thinking-capable models are offered."
       : "The install runs in a temporary AI session on this account and model. Only thinking-capable models are offered; the choice is saved as the default for next time.";
     $("installStart").textContent = research ? "Start research session" : "Start install session";
+    if (mode === "upgrade") {
+      // Check-and-upgrade in one run, held to official sources; the result is
+      // read back from the version probe, never from the session's account.
+      $("installModalTitle").textContent = "Upgrade " + a.name;
+      $("installIntro").textContent =
+        "A temporary AI session checks for a newer version of " + a.name + " on " + targetLabel() +
+        " (installed now: " + (a.version || "version unknown") + "). It looks only at official sources — " +
+        "the project's own site, repository or releases page, this distribution's official repositories, " +
+        "or the project's own registry entry — and never a mirror, fork or third-party download. If a " +
+        "newer release exists it upgrades the existing install the same way it was installed; if " +
+        a.name + " is already the latest, it changes nothing. Steps that need root use sudo with " +
+        "Peckboard's masked password dialog, and you can watch or stop the session from its tab at any time.";
+      $("modelHint").textContent =
+        "The upgrade runs in a temporary AI session on this account and model. Only thinking-capable models are offered; the choice is saved as the default for next time.";
+      $("installStart").textContent = "Start upgrade session";
+    }
     $("installErr").textContent = "";
     var sel = $("f_model");
     clear(sel);
@@ -1065,7 +1094,7 @@ export const PAGE = `<!doctype html>
     var model = $("f_model").value;
     if (!model) {
       $("installErr").textContent = "Pick the account and model for the " +
-        (research ? "research" : "install") + " session.";
+        (state.pickerMode || "install") + " session.";
       return;
     }
     $("installStart").disabled = true;
@@ -1077,6 +1106,24 @@ export const PAGE = `<!doctype html>
           renderFill(a.id);
           scheduleCustomPoll();
           toast("Looking up " + a.name + ". Nothing is installed by this session.");
+        })
+        .catch(function (e) {
+          $("installStart").disabled = false;
+          $("installErr").textContent = e.message;
+        });
+      return;
+    }
+    if (state.pickerMode === "upgrade") {
+      postJSON(API + "/upgrade", { target: state.current, app: a.id, model: model })
+        .then(function () {
+          closeDialog("installBackdrop");
+          var r = state.rows[a.id];
+          if (r) {
+            r.btn.disabled = true;
+            if (r.upBtn) r.upBtn.disabled = true;
+          }
+          openLog(a.id, "Upgrading " + a.name + " via AI session");
+          watch(a.id);
         })
         .catch(function (e) {
           $("installStart").disabled = false;
@@ -1205,7 +1252,8 @@ export const PAGE = `<!doctype html>
   function showLog(appId) {
     var r = state.rows[appId];
     if (!r || !r.job) return;
-    var verb = r.job.action === "install" ? "Installing " : "Removing ";
+    var verb = r.job.action === "install" ? "Installing "
+      : r.job.action === "upgrade" ? "Upgrading " : "Removing ";
     openLog(appId, verb + r.app.name + " on " + targetLabel());
     renderLog(r.job);
   }

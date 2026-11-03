@@ -143,6 +143,13 @@ export function buildInstallSessionRequest(
   };
 }
 
+/** What counts as an official source — shared by the install research rules
+ * and the upgrade prompt so the two can never drift apart. */
+const OFFICIAL_SOURCES =
+  "the project's own website or source repository, this distribution's official package repositories, or the project's own entry in an official registry (PyPI, npm, crates.io) or its own releases page. Never a third-party mirror, a re-upload, an unofficial PPA/COPR, a fork, or a binary linked from a blog, forum or search result.";
+const CHECKSUM_RULE =
+  "Check the download against the project's own published checksum or signature when it publishes one.";
+
 /**
  * The research rules a MANUALLY ADDED app's install session gets, and a
  * catalog app's does not. A catalog entry is an authored recipe we already
@@ -152,8 +159,8 @@ export function buildInstallSessionRequest(
 export function officialSourceRules(name: string): string {
   return (
     `- Identify the software FIRST. If you do not already know ${name} with confidence, search the web to find out what it is and how its own authors say to install it. If several projects share the name, ask in this session which one is meant instead of guessing.\n` +
-    `- Download from OFFICIAL SOURCES ONLY: the project's own website or source repository, this distribution's official package repositories, or the project's own entry in an official registry (PyPI, npm, crates.io) or its own releases page. Never a third-party mirror, a re-upload, an unofficial PPA/COPR, a fork, or a binary linked from a blog, forum or search result.\n` +
-    `- Check the download against the project's own published checksum or signature when it publishes one.\n` +
+    `- Download from OFFICIAL SOURCES ONLY: ${OFFICIAL_SOURCES}\n` +
+    `- ${CHECKSUM_RULE}\n` +
     `- If you cannot confirm an official source, STOP and say so in the session. Do not install a substitute, a lookalike, or something with a similar name.\n`
   );
 }
@@ -220,6 +227,75 @@ export const DETAILS_TOOL = "app_record_details";
  * dashboard — never armed on the agent's say-so. */
 function writeBackRule(appId: string): string {
   return `- Then record what you learned: call the \`${DETAILS_TOOL}\` tool with \`app\` set to \`${appId}\` and the fields you can now state as fact — \`binary\` (the executable that proves it is installed), \`homepage\` (the project's own site), \`notes\` (one short line on what the software is), \`install_command\` (the single-line command that actually worked here) and \`remove_command\` (the matching removal). Anything the person already filled in is kept, not replaced, and the two commands are stored as suggestions for someone to review — nothing runs them because you proposed them.\n`;
+}
+
+// --- upgrade sessions (pure) ------------------------------------------------
+
+/** How an installed app got onto the machine, as far as App Manager knows:
+ * the package manager, pip, or a vendor installer. The upgrade has to go
+ * through the same channel so it replaces the install instead of adding a
+ * second copy beside it. */
+export type UpgradeChannel = PackageManager | "pip" | "vendor";
+
+export function buildUpgradeSessionName(appName: string): string {
+  return `Upgrade ${appName}`;
+}
+
+export function buildUpgradeSessionRequest(
+  appName: string,
+  modelId: string,
+  hasAuthority: boolean,
+): ReturnType<typeof buildInstallSessionRequest> {
+  return {
+    ...buildInstallSessionRequest(appName, modelId, hasAuthority),
+    name: buildUpgradeSessionName(appName),
+  };
+}
+
+function channelSentence(channel: UpgradeChannel | null): string {
+  switch (channel) {
+    case null:
+      return "App Manager has no record of how it was installed, so find that out first (which package manager owns the binary, whether it is a pip package, or whether a vendor installer put it there) and upgrade through that same channel.";
+    case "pip":
+      return "It was installed with pip. Upgrade it with pip in the same environment it was installed into.";
+    case "vendor":
+      return "It was installed with the project's own installer or release download, not the package manager. Upgrade it the way the project's own documentation says to.";
+    default:
+      return `It was installed with the system package manager (${channel}). Upgrade that package through ${channel}, from this distribution's official repositories.`;
+  }
+}
+
+/**
+ * The one message an upgrade session receives. Check-then-upgrade in one
+ * run: find the latest release on OFFICIAL SOURCES ONLY, change nothing when
+ * the installed version is already the latest, otherwise upgrade through the
+ * channel it was installed with and verify. The plugin decides the outcome
+ * from its own version probes afterwards (deriveUpgradeOutcome).
+ */
+export function buildUpgradePrompt(
+  app: Pick<CatalogApp, "id" | "name" | "version" | "homepage">,
+  channel: UpgradeChannel | null,
+  installedVersion: string | null,
+): string {
+  const versionCmd = app.version.replace(/`/g, "'");
+  const current = installedVersion
+    ? `It is installed on this machine; \`${versionCmd}\` currently reports: ${installedVersion}\n`
+    : `It is installed on this machine, but its version could not be read with \`${versionCmd}\` — work the installed version out first.\n`;
+  return (
+    `Check whether a newer version of ${app.name} (\`${app.id}\`) is available, and upgrade it if there is one.\n\n` +
+    current +
+    (app.homepage ? `The project's own site, per App Manager: ${app.homepage}\n` : "") +
+    channelSentence(channel) +
+    `\n\nRules:\n` +
+    `- Find the latest release from OFFICIAL SOURCES ONLY: ${OFFICIAL_SOURCES}\n` +
+    `- Compare it with the installed version. If the installed version is already the latest, or you cannot confirm a newer release from an official source, CHANGE NOTHING and say so in the session.\n` +
+    `- If there is a newer version, upgrade the existing install in place through the channel above. Do not switch to a different install method and do not install a second copy beside the old one.\n` +
+    `- ${CHECKSUM_RULE}\n` +
+    `- If a step needs root, run it as \`sudo -A <cmd>\`. The \`-A\` flag routes sudo's password prompt to a masked dialog in the Peckboard UI. Plain \`sudo\` will fail here (no TTY). Never put the password on a command line and never echo it.\n` +
+    `- Upgrade only this app (and what its own upgrade pulls in). Do not run a system-wide upgrade, do not install anything unrelated, and do not remove packages.\n` +
+    `- Finish by running \`${versionCmd}\` and reporting the version before and after.\n` +
+    `- This session was started by the App Manager dashboard; it re-checks the version itself, so end the conversation once the verification command has run.`
+  );
 }
 
 // --- slim-event folding (pure) ----------------------------------------------
@@ -340,6 +416,55 @@ export function deriveSessionOutcome(args: {
   return { status: "running", message: null };
 }
 
+/**
+ * Terminal-state rule for an UPGRADE session. Same honesty rule as installs:
+ * the result is read off the machine (detect + version probe), never taken
+ * from the agent. An unchanged version is reported as exactly that — the
+ * plugin cannot tell "already the latest" from "didn't upgrade" without the
+ * transcript, so the message says both and points at the session.
+ */
+export function deriveUpgradeOutcome(args: {
+  appName: string;
+  ended: boolean;
+  sessionGone: boolean;
+  probeInstalled: boolean;
+  before: string | null;
+  after: string | null;
+}): { status: JobStatus; message: string | null } {
+  const { appName, before, after } = args;
+  if (args.ended) {
+    if (!args.probeInstalled) {
+      return {
+        status: "failed",
+        message: `The upgrade session finished, but ${appName} is no longer detected on this target.`,
+      };
+    }
+    if (before && after && before !== after) {
+      return {
+        status: "succeeded",
+        message: `Upgraded ${appName}: ${before} → ${after}.`,
+      };
+    }
+    if (before && after) {
+      return {
+        status: "succeeded",
+        message: `No newer version was applied — ${appName} is still at ${after}. The session either found no newer official release or did not upgrade; open the session to see which.`,
+      };
+    }
+    return {
+      status: "succeeded",
+      message: `The upgrade session finished and ${appName} is still detected, but its version could not be read to confirm what changed.`,
+    };
+  }
+  if (args.sessionGone) {
+    return {
+      status: "failed",
+      message: `The upgrade session ended before completing (closed, interrupted, or crashed), so whether ${appName} changed is unknown. Refresh to re-read its version.`,
+    };
+  }
+  return { status: "running", message: null };
+}
+
 // --- default account+model --------------------------------------------------
 
 export function getDefaultInstallModel(): string | null {
@@ -441,6 +566,87 @@ export function startSessionInstall(
   };
 }
 
+/** First line of an app's version command, or null when it can't be read. */
+export function probeVersionLine(
+  target: TargetRecord,
+  versionCmd: string,
+): string | null {
+  try {
+    const res = runOnTarget(target, versionCmd, PROBE_TIMEOUT_SECS);
+    return res.ok ? res.stdout.trim().split("\n")[0] || null : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Start a session-backed UPGRADE job on the LOCAL target: create the temp
+ * session on the picked model and dispatch the upgrade prompt. There is no
+ * snapshot bracket — an upgrade replaces packages in place, and the row keeps
+ * the original install's record (provenance.ts). What the run achieved is
+ * read back from the app's version probe when it ends (pollSessionJob).
+ */
+export function startSessionUpgrade(
+  target: TargetRecord,
+  app: CatalogApp,
+  modelId: string,
+  channel: UpgradeChannel | null,
+  versionBefore: string | null,
+): any {
+  requireOfferedModel(thinkingModelChoices(listModels()), modelId);
+
+  const job = createJob(target.id, app.id, "upgrade", {
+    kind: "session",
+    pm: null,
+    ...(channel ? { method: channel } : {}),
+    model: modelId,
+    last_seq: 0,
+    version_before: versionBefore,
+  });
+
+  let sessionId: string;
+  try {
+    const scope = callerScope();
+    sessionId = createSession(
+      buildUpgradeSessionRequest(app.name, modelId, scope.authority),
+    );
+  } catch (e) {
+    putJob({ ...job, status: "failed", message: errMsg(e) });
+    throw new Error(
+      `could not create the upgrade session for '${app.id}': ${errMsg(e)}`,
+    );
+  }
+  putJob({ ...job, session_id: sessionId });
+
+  try {
+    dispatchCapture(
+      sessionId,
+      buildUpgradePrompt(app, channel, versionBefore),
+    );
+  } catch (e) {
+    putJob({
+      ...job,
+      session_id: sessionId,
+      status: "failed",
+      message: `The upgrade session was created but the upgrade prompt could not be dispatched: ${errMsg(e)}`,
+    });
+    throw new Error(
+      `could not dispatch the upgrade prompt for '${app.id}': ${errMsg(e)}`,
+    );
+  }
+
+  setDefaultInstallModel(modelId);
+
+  return {
+    job_id: job.id,
+    app: app.id,
+    target: target.id,
+    action: "upgrade",
+    status: "running",
+    session_id: sessionId,
+  };
+}
+
 /**
  * Poll a session-backed job: consume new slim events, and when the run has
  * ended take the AFTER snapshot, re-probe the app, and settle the status.
@@ -490,6 +696,7 @@ export function pollSessionJob(
   }
 
   let probeInstalled = false;
+  let versionAfter: string | null = null;
   if (acc.ended) {
     const app = findAnyApp(job.app_id);
     try {
@@ -499,15 +706,29 @@ export function pollSessionJob(
     } catch {
       probeInstalled = false;
     }
+    // An upgrade is judged by the version it leaves behind, re-read here.
+    if (job.action === "upgrade" && app && probeInstalled) {
+      versionAfter = probeVersionLine(target, app.version);
+    }
   }
 
   const appName = findAnyApp(job.app_id)?.name ?? job.app_id;
-  const outcome = deriveSessionOutcome({
-    appName,
-    ended: acc.ended,
-    sessionGone,
-    probeInstalled,
-  });
+  const outcome =
+    job.action === "upgrade"
+      ? deriveUpgradeOutcome({
+          appName,
+          ended: acc.ended,
+          sessionGone,
+          probeInstalled,
+          before: job.version_before ?? null,
+          after: versionAfter,
+        })
+      : deriveSessionOutcome({
+          appName,
+          ended: acc.ended,
+          sessionGone,
+          probeInstalled,
+        });
 
   const updated: JobRecord = {
     ...job,
@@ -517,6 +738,9 @@ export function pollSessionJob(
     question_open: acc.question_open,
     status: outcome.status,
     ...(outcome.message ? { message: outcome.message } : {}),
+    ...(acc.ended && job.action === "upgrade"
+      ? { version_after: versionAfter }
+      : {}),
   };
 
   if (outcome.status === "failed" && sessionGone && job.pm) {

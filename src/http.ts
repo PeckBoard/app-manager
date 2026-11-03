@@ -34,6 +34,7 @@ import {
   appRemove,
   targetChoices,
   targetOverview,
+  appUpgrade,
 } from "./tools";
 import { refreshDepGraph, systemReverseDeps } from "./deps";
 import {
@@ -150,6 +151,15 @@ export function serveAuthed(payload: any): string {
       return jsonResponse(
         200,
         appInstall({ target: b?.target, app: b?.app, model: b?.model }),
+      );
+    }
+    // Upgrade an installed app through a temporary AI session (local host
+    // only); the model comes from the same picker as an install.
+    if (method === "POST" && path === `${API}/upgrade`) {
+      const b = parseBody(body);
+      return jsonResponse(
+        200,
+        appUpgrade({ target: b?.target, app: b?.app, model: b?.model }),
       );
     }
     // Manually added apps: the dashboard's own CRUD, mirroring remote-target

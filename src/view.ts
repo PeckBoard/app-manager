@@ -157,6 +157,12 @@ export interface AppRowView {
   added_packages: PkgRef[];
   /** The in-flight (or last) job for this app on this target, if any. */
   job: JobView | null;
+  /** Installed apps on the LOCAL host: offer Upgrade, which runs a temporary
+   * AI session that checks official sources and upgrades if newer. */
+  upgradable: boolean;
+  /** Installed apps the Upgrade button can't serve (remote targets), in
+   * prose; null when it's offered or the app isn't installed. */
+  upgrade_blocked_reason: string | null;
 }
 
 export function appRowView(
@@ -238,15 +244,44 @@ export function appRowView(
       : null,
     added_label: added.length ? `Installed with ${app.name}` : null,
     added_packages: added,
+    upgradable: probe.installed && targetKind === "local",
+    upgrade_blocked_reason:
+      probe.installed && targetKind !== "local"
+        ? "Upgrades run in an AI session on the local Peckboard host, which can't reach this remote target."
+        : null,
     job: job ? jobView(job, "") : null,
   };
+}
+
+/** Headline for an AI-session job. An upgrade that left the version as it
+ * was is "No upgrade applied", not a success headline — the message says
+ * why it can't tell "already latest" from "didn't upgrade". */
+function sessionJobLabel(job: JobRecord): string {
+  const upgrade = job.action === "upgrade";
+  if (job.status === "running") {
+    if (job.question_open) {
+      return upgrade
+        ? "Waiting for your answer in the upgrade session…"
+        : "Waiting for your answer in the install session…";
+    }
+    return upgrade ? "Upgrading via AI session…" : "Installing via AI session…";
+  }
+  if (job.status === "succeeded") {
+    if (!upgrade) return "Installed via AI session";
+    const changed =
+      !!job.version_before &&
+      !!job.version_after &&
+      job.version_before !== job.version_after;
+    return changed ? "Upgraded via AI session" : "No upgrade applied";
+  }
+  return upgrade ? "Upgrade session failed" : "Install session failed";
 }
 
 // --- jobs -------------------------------------------------------------------
 
 export interface JobView {
   id: string;
-  action: "install" | "remove";
+  action: "install" | "remove" | "upgrade";
   status: "running" | "succeeded" | "failed";
   /** Headline for the log panel, e.g. "Installing… ". */
   label: string;
@@ -268,11 +303,21 @@ export interface JobView {
 }
 
 export function jobView(job: JobRecord, logTail: string): JobView {
-  const verb = job.action === "install" ? "Install" : "Remove";
+  const verb =
+    job.action === "install"
+      ? "Install"
+      : job.action === "upgrade"
+        ? "Upgrade"
+        : "Remove";
   let label: string;
   let tone: JobView["tone"];
   if (job.status === "running") {
-    label = job.action === "install" ? "Installing…" : "Removing…";
+    label =
+      job.action === "install"
+        ? "Installing…"
+        : job.action === "upgrade"
+          ? "Upgrading…"
+          : "Removing…";
     tone = "busy";
   } else if (job.status === "succeeded") {
     label = `${verb} succeeded`;
@@ -286,15 +331,7 @@ export function jobView(job: JobRecord, logTail: string): JobView {
     tone = "bad";
   }
   if (job.kind === "session") {
-    if (job.status === "running") {
-      label = job.question_open
-        ? "Waiting for your answer in the install session…"
-        : "Installing via AI session…";
-    } else if (job.status === "succeeded") {
-      label = "Installed via AI session";
-    } else {
-      label = "Install session failed";
-    }
+    label = sessionJobLabel(job);
     return {
       id: job.id,
       action: job.action,

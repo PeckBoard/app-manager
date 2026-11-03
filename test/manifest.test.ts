@@ -31,6 +31,7 @@ describe("manifestJson", () => {
       "app_list",
       "app_status",
       "app_install",
+      "app_upgrade",
       "app_remove",
       "app_deps",
       "app_record_details",

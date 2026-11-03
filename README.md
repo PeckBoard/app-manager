@@ -96,6 +96,20 @@ key-gated, because the speech server is often another machine. After
 `/health` answers it pre-downloads the required models (~2.4 GB) through the
 authenticated `/models/install` API, best-effort. Remove deletes the
 container and keeps the `voicestudio-data` volume and the key.
+**0.8.9 adds Upgrade** — an Upgrade button on every installed app on the
+local host, and the matching `app_upgrade` MCP tool. It starts a temporary AI
+session (same account + model picker as an install) that looks up the latest
+release from **official sources only** — the project's own site, repository or
+releases page, the distribution's official repositories, or the project's own
+registry entry, never a mirror, fork or third-party download — and, when a
+newer version exists, upgrades the existing install in place through the
+channel it was installed with (package manager, pip, or the vendor's own
+installer); when it is already the latest it changes nothing. No system-wide
+upgrade, nothing unrelated. The result comes from the app's own version probe
+before and after ("Upgraded A → B" / "No upgrade applied"), never from the
+session's account; the row keeps its original "Installed with" record. Remote
+targets are not offered (the session runs on the Peckboard host). No
+permission change.
 
 ## Dashboard Page
 

@@ -343,6 +343,10 @@ export function settleJobProvenance(
   target: TargetRecord,
   job: JobRecord,
 ): void {
+  // An upgrade keeps the ORIGINAL install record: "Installed with <app>" is
+  // what that install brought in, and an upgrade session is never bracketed
+  // (it replaces packages in place rather than adding a fresh set).
+  if (job.action === "upgrade") return;
   if (job.action === "remove") {
     if (job.status === "succeeded") {
       deleteInstallRecord(job.target_id, job.app_id);

@@ -37,9 +37,11 @@ import {
   putJob,
 } from "./jobs";
 import {
+  UpgradeChannel,
   getDefaultInstallModel,
   pollSessionJob,
   startSessionInstall,
+  startSessionUpgrade,
 } from "./installSession";
 import { depsOverview, refreshAfterJob } from "./deps";
 import {
@@ -388,6 +390,75 @@ export function appRemove(args: any): any {
   }
   return startJob(target, app, "remove", recipe);
 }
+
+/**
+ * Upgrade an installed app through a TEMPORARY AI SESSION: it checks the
+ * project's official sources for a newer release and upgrades in place when
+ * there is one (installSession.ts's buildUpgradePrompt). Local host only, for
+ * the same reason AI installs are — the session runs on the Peckboard host and
+ * has no path to a remote target's SSH credentials.
+ */
+export function appUpgrade(args: any): any {
+  const target = resolveTarget(reqStr(args?.target, "target"));
+  const app = resolveApp(reqStr(args?.app, "app"));
+  if (target.kind !== "local") {
+    throw new Error(
+      `upgrades run in a temporary AI session on the local Peckboard host, which has no access to remote ` +
+        `target '${target.id}'; upgrade '${app.id}' there by hand, or upgrade it on the local host`,
+    );
+  }
+  const running = currentJobFor(target.id, app.id);
+  if (running && running.status === "running") {
+    throw new Error(
+      `'${app.id}' already has a ${running.action} job running on '${target.id}'; wait for it to finish`,
+    );
+  }
+  const probe = probeApp(target, app);
+  if (!probe.installed) {
+    throw new Error(
+      `'${app.id}' is not installed on '${target.id}', so there is nothing to upgrade; install it instead`,
+    );
+  }
+  const model =
+    typeof args?.model === "string" && args.model.trim()
+      ? args.model.trim()
+      : getDefaultInstallModel();
+  if (!model) {
+    throw new Error(
+      `upgrading runs a temporary AI session; pick the account and model for it ` +
+        `(pass 'model', or choose one in the App Manager dashboard once to set the default)`,
+    );
+  }
+  return startSessionUpgrade(
+    target,
+    app,
+    model,
+    upgradeChannelFor(target, app),
+    probe.version,
+  );
+}
+
+/** The channel the app was installed through: the install record's method
+ * when App Manager installed it, else the catalog's own recipe for this
+ * distro. A manually added app with no record is unknown (null) — the session
+ * works it out rather than this plugin guessing. */
+function upgradeChannelFor(
+  target: TargetRecord,
+  app: CatalogApp,
+): UpgradeChannel | null {
+  const recorded = getInstallRecord(target.id, app.id)?.method;
+  if (recorded) return recorded;
+  if (app.custom) return null;
+  if (app.install.pip) return "pip";
+  let pm: PackageManager | null = null;
+  try {
+    pm = probeDistro(target).pm;
+  } catch {
+    pm = null;
+  }
+  return pm && app.install[pm] ? pm : "vendor";
+}
+
 // --- app_record_details -----------------------------------------------------
 
 /**

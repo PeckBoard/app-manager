@@ -134,6 +134,35 @@ const MCP_TOOLS = [
     },
   },
   {
+    name: "app_upgrade",
+    description:
+      "Upgrade an app that is already installed, LOCAL host only. Returns immediately with a job id — " +
+      "poll app_status with the same app/target to follow progress. Runs a temporary AI session on a " +
+      "thinking-capable model that looks up the latest release from official sources only (the " +
+      "project's own site, repo or releases page, the distribution's official repositories, or the " +
+      "project's own registry entry) and upgrades in place through the channel the app was installed " +
+      "with when a newer version exists; when it is already the latest, nothing changes. The result " +
+      "is read from the app's own version probe before and after, not from the session's account. " +
+      "Pass 'model' or rely on the dashboard's stored default; refused for remote targets and for " +
+      "apps that are not installed.",
+    input_schema: {
+      type: "object",
+      properties: {
+        app: { type: "string", description: APP_DESC },
+        target: { type: "string", description: TARGET_DESC },
+        model: {
+          type: "string",
+          description:
+            "The account-qualified model id the temporary upgrade session runs on (thinking-capable " +
+            "models only; the server validates against its own catalog). Defaults to the last model " +
+            "chosen in the App Manager dashboard.",
+        },
+      },
+      required: ["app", "target"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "app_remove",
     description:
       "Start removing an app from a target. Returns immediately with a job id — poll app_status with " +
@@ -269,6 +298,7 @@ export function manifestJson(): string {
       "POST /api/plugin-ui/app-manager/targets",
       "POST /api/plugin-ui/app-manager/target-remove",
       "POST /api/plugin-ui/app-manager/install",
+      "POST /api/plugin-ui/app-manager/upgrade",
       "POST /api/plugin-ui/app-manager/remove",
       "GET /api/plugin-ui/app-manager/apps-custom",
       "POST /api/plugin-ui/app-manager/apps-custom",

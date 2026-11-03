@@ -12,6 +12,7 @@ import {
   appRemove,
   appStatus,
   appTargets,
+  appUpgrade,
 } from "./tools";
 import { serveAuthed, serveHttp } from "./http";
 import { allow, cancel, errMsg, skip } from "./verdict";
@@ -22,6 +23,7 @@ const TOOLS: Record<string, (args: any) => any> = {
   app_status: appStatus,
   app_install: appInstall,
   app_remove: appRemove,
+  app_upgrade: appUpgrade,
   app_deps: appDeps,
   // How an install/research session reports back what it found out about an
   // app someone added by hand — the plugin can't read a session transcript.

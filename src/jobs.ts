@@ -22,7 +22,9 @@ const EXIT_SENTINEL_PREFIX = "PECKBOARD_EXIT:";
 const RUNNING_SENTINEL = "PECKBOARD_RUNNING";
 const EXITED_SENTINEL = "PECKBOARD_EXITED";
 
-export type JobAction = "install" | "remove";
+/** `upgrade` is always an AI-session job on the local host (see
+ * installSession.ts's startSessionUpgrade). */
+export type JobAction = "install" | "remove" | "upgrade";
 export type JobStatus = "running" | "succeeded" | "failed";
 
 export interface JobRecord {
@@ -61,6 +63,11 @@ export interface JobRecord {
   question_open?: boolean;
   /** Session jobs: one-sentence outcome note (why it failed, how it ended). */
   message?: string;
+  /** Upgrade jobs: the app's probed version line when the upgrade started,
+   * and the one re-probed when it settled. The outcome is decided by
+   * comparing these two, never by the agent's own account of the run. */
+  version_before?: string | null;
+  version_after?: string | null;
 }
 
 // --- pure: script building/parsing ----------------------------------------
@@ -155,7 +162,13 @@ export function createJob(
   action: JobAction,
   meta: Pick<
     JobRecord,
-    "pm" | "method" | "kind" | "session_id" | "model" | "last_seq"
+    | "pm"
+    | "method"
+    | "kind"
+    | "session_id"
+    | "model"
+    | "last_seq"
+    | "version_before"
   > = {},
 ): JobRecord {
   const id = mintJobId();
