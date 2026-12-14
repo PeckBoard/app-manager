@@ -94,5 +94,8 @@ export function injectRequest(
   page: string,
   req: InstallRequest | null,
 ): string {
-  return page.replace(REQUEST_TOKEN, requestLiteral(req));
+  // Function replacement: `$` sequences in a string replacement would be
+  // treated as substitution patterns.
+  const literal = requestLiteral(req);
+  return page.replace(REQUEST_TOKEN, () => literal);
 }
