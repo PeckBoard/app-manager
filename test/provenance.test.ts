@@ -6,9 +6,9 @@
 // exec host — same split as jobs.test.ts.
 
 import { describe, expect, it, vi } from "vitest";
-import { installHost } from "./hostShim";
+import { Store, installHost } from "./hostShim";
 import { JobRecord } from "../src/jobs";
-import { LOCAL_TARGET } from "../src/targets";
+import { LOCAL_TARGET, TargetRecord } from "../src/targets";
 import {
   buildInstallRecord,
   buildSnapshotFetchScript,
@@ -23,6 +23,7 @@ import {
   snapshotCommandFor,
   snapshotPathFor,
   splitSnapshotPair,
+  takeSnapshot,
   trackingState,
   withSnapshotBracket,
   InstallRecord,
@@ -358,55 +359,126 @@ const FETCH_STDOUT =
   "libc6\t2.39-0ubuntu8\n\nPECKBOARD_SNAPSHOT_SEPARATOR\n" +
   "git\t1:2.43.0-1\ngit-man\t1:2.43.0-1\nlibc6\t2.39-0ubuntu8\n";
 
+const REMOTE: TargetRecord = {
+  id: "t1",
+  kind: "remote",
+  label: "box",
+  hostname: "box.lan",
+  port: 22,
+  username: "ops",
+  key_id: "k1",
+};
+
+const OK_SSH = { ...OK_EXEC, ok: true };
+
 describe("settleJobProvenance", () => {
-  it("consumes the bracket of a succeeded install into a tracked record, once", () => {
-    const execAny = vi.fn((_input: any) => ({
-      ...OK_EXEC,
+  it("remote: consumes the bracket files of a succeeded install into a tracked record, once", () => {
+    const sshExec = vi.fn((_input: any) => ({
+      ...OK_SSH,
       stdout: FETCH_STDOUT,
     }));
-    installHost({}, { execAny });
+    installHost({}, { sshExec });
 
-    const job = installJob({ id: "j9" });
-    settleJobProvenance(LOCAL_TARGET, job);
+    const job = installJob({ id: "j9", target_id: "t1" });
+    settleJobProvenance(REMOTE, job);
 
-    expect(execAny).toHaveBeenCalledTimes(1);
-    expect(execAny.mock.calls[0][0].args[1]).toContain(
+    expect(sshExec).toHaveBeenCalledTimes(1);
+    expect(sshExec.mock.calls[0][0].command).toContain(
       "cat '/tmp/peckboard-lam-j9.before.pkgs'",
     );
-    const rec = getInstallRecord("local", "git")!;
+    const rec = getInstallRecord("t1", "git")!;
     expect(rec.tracking).toBe("tracked");
     expect(rec.primary).toEqual({ name: "git", version: "1:2.43.0-1" });
     expect(rec.added).toEqual([{ name: "git-man", version: "1:2.43.0-1" }]);
 
     // A second poll of the same settled job must not re-read (the files are
     // gone) and must not overwrite the good record.
-    settleJobProvenance(LOCAL_TARGET, job);
-    expect(execAny).toHaveBeenCalledTimes(1);
-    expect(getInstallRecord("local", "git")).toEqual(rec);
+    settleJobProvenance(REMOTE, job);
+    expect(sshExec).toHaveBeenCalledTimes(1);
+    expect(getInstallRecord("t1", "git")).toEqual(rec);
   });
 
-  it("degrades to unknown when the fetch exec fails", () => {
+  it("remote: degrades to unknown when the fetch exec fails", () => {
     installHost(
       {},
-      { execAny: () => ({ ...OK_EXEC, exit_code: 1, stderr: "boom" }) },
+      { sshExec: () => ({ ...OK_SSH, exit_code: 1, stderr: "boom" }) },
     );
-    settleJobProvenance(LOCAL_TARGET, installJob());
-    expect(getInstallRecord("local", "git")?.tracking).toBe("unknown");
+    settleJobProvenance(REMOTE, installJob({ target_id: "t1" }));
+    expect(getInstallRecord("t1", "git")?.tracking).toBe("unknown");
   });
 
-  it("degrades to unknown when the fetch output was truncated", () => {
+  it("remote: degrades to unknown when the fetch output was truncated", () => {
     installHost(
       {},
       {
-        execAny: () => ({
-          ...OK_EXEC,
+        sshExec: () => ({
+          ...OK_SSH,
           stdout: FETCH_STDOUT,
           stdout_truncated: true,
         }),
       },
     );
+    settleJobProvenance(REMOTE, installJob({ target_id: "t1" }));
+    expect(getInstallRecord("t1", "git")?.tracking).toBe("unknown");
+  });
+
+  it("local: consumes the snapshot pair kept in the store, without any exec, once", () => {
+    const execAny = vi.fn();
+    const store: Store = {
+      snapshots: {
+        "j9.before": "libc6\t2.39-0ubuntu8\n",
+        "j9.after":
+          "git\t1:2.43.0-1\ngit-man\t1:2.43.0-1\nlibc6\t2.39-0ubuntu8\n",
+      },
+    };
+    installHost(store, { execAny });
+    const job = installJob({ id: "j9" });
+    settleJobProvenance(LOCAL_TARGET, job);
+
+    expect(execAny).not.toHaveBeenCalled();
+    const rec = getInstallRecord("local", "git")!;
+    expect(rec.tracking).toBe("tracked");
+    expect(rec.primary).toEqual({ name: "git", version: "1:2.43.0-1" });
+    expect(rec.added).toEqual([{ name: "git-man", version: "1:2.43.0-1" }]);
+    // Consumed: the pair is gone from the store.
+    expect(store.snapshots).toEqual({});
+    settleJobProvenance(LOCAL_TARGET, job);
+    expect(getInstallRecord("local", "git")).toEqual(rec);
+  });
+
+  it("local: a missing or failed snapshot degrades to unknown", () => {
+    installHost({
+      snapshots: { "j1.before": "PECKBOARD_SNAPSHOT_FAILED" },
+    });
     settleJobProvenance(LOCAL_TARGET, installJob());
     expect(getInstallRecord("local", "git")?.tracking).toBe("unknown");
+  });
+
+  it("local: takeSnapshot stores the listing, or the failure sentinel when the program fails", () => {
+    const store: Store = {};
+    let fail = false;
+    installHost(store, {
+      execAny: (input) => {
+        expect(input.command).toBe("sh");
+        expect(input.args[1]).toBe(snapshotCommandFor("apt"));
+        return fail
+          ? { ...OK_EXEC, exit_code: 2, stderr: "Permission denied" }
+          : { ...OK_EXEC, stdout: "git\t1:2.43.0-1\n" };
+      },
+    });
+    takeSnapshot(LOCAL_TARGET, "apt", "j3", "before", 30);
+    expect(store.snapshots["j3.before"]).toBe("git\t1:2.43.0-1\n");
+    fail = true;
+    takeSnapshot(LOCAL_TARGET, "apt", "j3", "after", 30);
+    expect(store.snapshots["j3.after"]).toBe("PECKBOARD_SNAPSHOT_FAILED");
+    expect(parseSnapshot(store.snapshots["j3.after"])).toBeNull();
+  });
+
+  it("local: a denied program (exec.any not granted) still stores the failure sentinel", () => {
+    const store: Store = {};
+    installHost(store, { denied: ["exec_any"] });
+    takeSnapshot(LOCAL_TARGET, "apt", "j4", "before", 30);
+    expect(store.snapshots["j4.before"]).toBe("PECKBOARD_SNAPSHOT_FAILED");
   });
 
   it("records unknown without any exec when the install ran unbracketed", () => {

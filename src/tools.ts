@@ -30,9 +30,11 @@ import { runOnTarget } from "./exec";
 import {
   JobAction,
   JobRecord,
+  LOCAL_JOB_TIMEOUT_SECS,
   buildBackgroundScript,
   createJob,
   currentJobFor,
+  localJobRecord,
   pollJob,
   putJob,
 } from "./jobs";
@@ -274,6 +276,21 @@ function startJob(
 ): any {
   const job = createJob(target.id, app.id, action, meta);
   try {
+    if (target.kind === "local") {
+      // A local plugin program cannot outlive this call (its process group
+      // is killed when the call ends), so the job runs to completion here
+      // and the next poll settles it. Only removals take this path: local
+      // installs run through the AI session.
+      const res = runOnTarget(target, recipe, LOCAL_JOB_TIMEOUT_SECS);
+      putJob(localJobRecord(job, res));
+      return {
+        job_id: job.id,
+        app: app.id,
+        target: target.id,
+        action,
+        status: "running",
+      };
+    }
     // Installs are bracketed by package-database snapshots inside the same
     // detached script, so the delta covers exactly the install's lifetime
     // — see provenance.ts.

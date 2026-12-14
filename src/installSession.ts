@@ -40,8 +40,8 @@ import {
   storeGet,
   storePut,
 } from "./host";
-import { JobRecord, JobStatus, createJob, putJob, shQuote } from "./jobs";
-import { buildSnapshotStep, snapshotPathFor } from "./provenance";
+import { JobRecord, JobStatus, createJob, putJob } from "./jobs";
+import { dropSnapshots, takeSnapshot } from "./provenance";
 import { TargetRecord } from "./targets";
 import { errMsg } from "./verdict";
 
@@ -284,7 +284,9 @@ export function buildUpgradePrompt(
   return (
     `Check whether a newer version of ${app.name} (\`${app.id}\`) is available, and upgrade it if there is one.\n\n` +
     current +
-    (app.homepage ? `The project's own site, per App Manager: ${app.homepage}\n` : "") +
+    (app.homepage
+      ? `The project's own site, per App Manager: ${app.homepage}\n`
+      : "") +
     channelSentence(channel) +
     `\n\nRules:\n` +
     `- Find the latest release from OFFICIAL SOURCES ONLY: ${OFFICIAL_SOURCES}\n` +
@@ -513,11 +515,7 @@ export function startSessionInstall(
   // silently-empty delta).
   if (bracketPm) {
     try {
-      runOnTarget(
-        target,
-        buildSnapshotStep(bracketPm, snapshotPathFor(job.id, "before")),
-        SNAPSHOT_TIMEOUT_SECS,
-      );
+      takeSnapshot(target, bracketPm, job.id, "before", SNAPSHOT_TIMEOUT_SECS);
     } catch {
       /* degrade to "unknown" via the missing file — never block the install */
     }
@@ -619,10 +617,7 @@ export function startSessionUpgrade(
   putJob({ ...job, session_id: sessionId });
 
   try {
-    dispatchCapture(
-      sessionId,
-      buildUpgradePrompt(app, channel, versionBefore),
-    );
+    dispatchCapture(sessionId, buildUpgradePrompt(app, channel, versionBefore));
   } catch (e) {
     putJob({
       ...job,
@@ -685,13 +680,9 @@ export function pollSessionJob(
     // AFTER snapshot, before the terminal transition — appState's
     // settleJobProvenance consumes the pair right after this poll returns.
     try {
-      runOnTarget(
-        target,
-        buildSnapshotStep(job.pm, snapshotPathFor(job.id, "after")),
-        SNAPSHOT_TIMEOUT_SECS,
-      );
+      takeSnapshot(target, job.pm, job.id, "after", SNAPSHOT_TIMEOUT_SECS);
     } catch {
-      /* missing file degrades to tracking "unknown" */
+      /* a missing snapshot degrades to tracking "unknown" */
     }
   }
 
@@ -743,15 +734,12 @@ export function pollSessionJob(
       : {}),
   };
 
-  if (outcome.status === "failed" && sessionGone && job.pm) {
+  if (outcome.status === "failed" && job.pm) {
     // The bracket will never be consumed (settleJobProvenance skips failed
-    // jobs) — drop the stray before-file rather than leaking it in /tmp.
+    // jobs) — drop the stray snapshots rather than leaking them (on the local
+    // host they live in the store, so this also bounds its size).
     try {
-      runOnTarget(
-        target,
-        `rm -f ${shQuote(snapshotPathFor(job.id, "before"))} ${shQuote(snapshotPathFor(job.id, "after"))}`,
-        CLEANUP_TIMEOUT_SECS,
-      );
+      dropSnapshots(target, job.id, CLEANUP_TIMEOUT_SECS);
     } catch {
       /* best-effort cleanup */
     }

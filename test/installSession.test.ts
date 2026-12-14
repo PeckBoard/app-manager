@@ -321,10 +321,11 @@ describe("startSessionInstall + default persistence", () => {
     expect(res.status).toBe("running");
     expect(res.session_id).toBe("sess-1");
 
-    // BEFORE snapshot ran on the target before the session dispatch.
-    expect(
-      execs.some((s) => s.includes("dpkg-query") && s.includes(".before.pkgs")),
-    ).toBe(true);
+    // BEFORE snapshot ran on the target before the session dispatch; on the
+    // local host its listing is kept in the store (a plugin program's files
+    // do not outlive its call).
+    expect(execs.some((s) => s.startsWith("dpkg-query"))).toBe(true);
+    expect(store.snapshots[`${res.job_id}.before`]).toBeDefined();
 
     // Temp session on the picked model, in the shared install folder.
     expect(created).toHaveLength(1);
@@ -431,7 +432,8 @@ describe("pollSessionJob state transitions", () => {
     const { job } = pollSessionJob(LOCAL_TARGET, sessionJob());
     expect(job.status).toBe("succeeded");
     expect(job.message).toMatch(/now detected/);
-    expect(execs.some((s) => s.includes(".after.pkgs"))).toBe(true);
+    expect(execs.some((s) => s.startsWith("dpkg-query"))).toBe(true);
+    expect(store.snapshots["j1.after"]).toBeDefined();
   });
 
   it("fails when the run ended but the app is not detected", () => {
@@ -458,7 +460,7 @@ describe("pollSessionJob state transitions", () => {
   });
 
   it("abandoned session (deleted before completing) → failed, snapshots cleaned, no success", () => {
-    const store: Store = {};
+    const store: Store = { snapshots: { "j1.before": "git\t1:2.43\n" } };
     const execs: string[] = [];
     installHost(store, {
       execAny: (input) => {
@@ -480,9 +482,9 @@ describe("pollSessionJob state transitions", () => {
     const { job } = pollSessionJob(LOCAL_TARGET, sessionJob());
     expect(job.status).toBe("failed");
     expect(job.message).toMatch(/ended before completing/);
-    // The orphaned bracket files are removed, and no AFTER snapshot is taken
+    // The orphaned bracket is dropped, and no AFTER snapshot is taken
     // (nothing may later read as a legitimate empty delta).
-    expect(execs.some((s) => s.startsWith("rm -f"))).toBe(true);
+    expect(store.snapshots["j1.before"]).toBeUndefined();
     expect(execs.some((s) => s.includes("dpkg-query"))).toBe(false);
     expect((store.jobs["j1"] as JobRecord).status).toBe("failed");
   });

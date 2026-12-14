@@ -1,22 +1,34 @@
-// Install/remove jobs: a catalog command is launched detached (nohup, output
-// redirected to a logfile, PID captured) so app_install/app_remove return
-// immediately instead of blocking for the lifetime of the plugin call —
-// there is no core-side job/process-tracking primitive, so this state
-// machine is entirely plugin-managed via the data_store.
+// Install/remove jobs. On a REMOTE target a catalog command is launched
+// detached over SSH (nohup, output redirected to a logfile, PID captured) so
+// app_install/app_remove return immediately instead of blocking for the
+// lifetime of the plugin call — there is no core-side job/process-tracking
+// primitive, so this state machine is entirely plugin-managed via the store.
+//
+// On the LOCAL host a plugin program cannot outlive its call (Peckboard kills
+// its process group when the call ends, and its private temp dir is removed),
+// so a local scripted job (a removal) runs to completion inside the launching
+// call and its output is kept on the job record (`result` + `log`); the next
+// poll settles it exactly like a remote job (see localJobRecord / pollJob).
 //
 // The pure script-building/parsing functions below need no host at all and
 // are unit-tested directly; createJob/getJob/currentJobFor/pollJob touch the
-// data_store and exec.ts, same split as ssh-fleet's hosts.ts.
+// store and exec.ts, same split as ssh-fleet's hosts.ts.
 
 import { nextSeq } from "./counter";
 import { PackageManager } from "./distro";
 import { storeGet, storePut } from "./host";
-import { runOnTarget } from "./exec";
+import { ExecOutcome, runOnTarget } from "./exec";
 import { TargetRecord } from "./targets";
 
 const JOBS_COLLECTION = "jobs";
 const CURRENT_COLLECTION = "current_job";
 const STATUS_POLL_TIMEOUT_SECS = 20;
+
+/** How long a local job may run inside its launching call. The call deadline
+ * is 300 s; the distro probe before and the store writes after need the
+ * rest. */
+export const LOCAL_JOB_TIMEOUT_SECS = 240;
+const LOCAL_LOG_LINES = 200;
 
 const EXIT_SENTINEL_PREFIX = "PECKBOARD_EXIT:";
 const RUNNING_SENTINEL = "PECKBOARD_RUNNING";
@@ -68,6 +80,11 @@ export interface JobRecord {
    * comparing these two, never by the agent's own account of the run. */
   version_before?: string | null;
   version_after?: string | null;
+  /** Local script jobs: how the run ended, recorded by the launching call
+   * (the run is over before the job is first polled). */
+  result?: { exit_code: number | null; ok: boolean };
+  /** Local script jobs: the tail of the run's output. */
+  log?: string;
 }
 
 // --- pure: script building/parsing ----------------------------------------
@@ -146,6 +163,39 @@ export function deriveJobState(parsed: ParsedStatus): JobStatus {
   if (parsed.exitCode === 0) return "succeeded";
   return "failed";
 }
+/** Appended to a failed local run's log when the sandbox was the reason. */
+export const LOCAL_SANDBOX_NOTE =
+  "App Manager runs local removals as sandboxed plugin programs: they cannot become root (sudo), and they " +
+  "can write only to the calling session's folder and a temporary directory. Remove the app by hand, or " +
+  "have the operator allow App Manager to run programs unsandboxed in Settings → Plugins → App Manager.";
+
+const SANDBOX_REFUSAL =
+  /no new privileges|Permission denied|Read-only file system|Operation not permitted/i;
+
+/**
+ * Fold a local job's finished run into its record: the exit code and the
+ * last lines of its output (stdout, then stderr). The status stays
+ * "running" so the next poll settles it like any other job (provenance,
+ * dependency refresh — see appState in tools.ts). A failed run that hit the
+ * sandbox gets a line saying why and what to do.
+ */
+export function localJobRecord(job: JobRecord, res: ExecOutcome): JobRecord {
+  const out = [res.stdout.trimEnd(), res.stderr.trimEnd()]
+    .filter(Boolean)
+    .join("\n");
+  const ok = res.ok && !res.timedOut;
+  const notes: string[] = [];
+  if (res.timedOut) {
+    notes.push(
+      `(stopped: the run took longer than ${LOCAL_JOB_TIMEOUT_SECS} s)`,
+    );
+  }
+  if (!ok && SANDBOX_REFUSAL.test(out)) notes.push(LOCAL_SANDBOX_NOTE);
+  const log = [out.split("\n").slice(-LOCAL_LOG_LINES).join("\n"), ...notes]
+    .filter(Boolean)
+    .join("\n");
+  return { ...job, result: { exit_code: res.exitCode, ok }, log };
+}
 
 // --- store-backed job records -----------------------------------------------
 
@@ -215,6 +265,18 @@ export function pollJob(
   target: TargetRecord,
   job: JobRecord,
 ): { job: JobRecord; tail: string } {
+  if (job.result) {
+    // A local job: it already ran to completion in its launching call.
+    const tail = job.log ?? "";
+    if (job.status !== "running") return { job, tail };
+    const updated: JobRecord = {
+      ...job,
+      status: job.result.ok ? "succeeded" : "failed",
+      exit_code: job.result.exit_code,
+    };
+    putJob(updated);
+    return { job: updated, tail };
+  }
   const res = runOnTarget(
     target,
     buildStatusScript(job.pid, job.logfile),

@@ -1,6 +1,6 @@
 # app-manager
 
-A Peckboard WASM plugin that lists, installs, and removes common
+A Peckboard component plugin that lists, installs, and removes common
 applications on Linux targets — the local Peckboard host and any
 configured remote SSH hosts — via MCP tools. System apps come from the
 distro package manager (or a vendor script); Python packages come from
@@ -17,32 +17,52 @@ Hand".
 It ships both an MCP tool surface (catalog, target abstraction, `app_*`
 tools) and an **App Manager dashboard page** reachable from the sidebar.
 
-## Permissions
+## Capabilities (1.0.0)
 
-- `provide_mcp_tools` — the `app_*` tools below.
-- `data_store` — target registry and install/remove job records.
-- `process_exec_any` — run commands on the **local** Peckboard host. This is
-  a broad permission: it lets the plugin run any bare executable on PATH as
-  the Peckboard host user. In practice this plugin only ever runs its own
-  catalog's static recipes (see `src/catalog.ts`) — user input is validated
-  against the catalog before anything reaches a shell — but the permission
-  grant itself is not narrower than that.
-- `ssh` — run commands on configured **remote** targets.
-- `ssh_keys` — resolve a remote target's configured vault key by id
-  (`Auth::KeyRef`) without this plugin ever seeing key material, and populate
-  the page's key dropdown from `peckboard_ssh_key_list` (metadata only).
-- `user_authority` — serve the page's authenticated data routes under the
+1.0.0 is the port to Peckboard's component plugin runtime (`manifest.json`,
+built with `peckboard-plugin-sdk`). The operator grants these at install; a
+grant may be narrower, and a call the grant does not cover fails with
+`denied: …` (shown as the tool error / page error).
+
+- `store` — targets, manually added apps, install records, dependency graphs,
+  job records, the default model, and the local snapshot bracket.
+- `exec.any` — run programs on the **local** Peckboard host, always as
+  `sh -c <script>`. Broad on purpose: the catalog's probes and removal
+  recipes are shell, and a hand-added app's remove command is whatever the
+  person typed. Every program runs in Peckboard's **plugin sandbox**:
+  cleared environment, a private temp directory, writes only to the calling
+  session's folder and that temp directory, no root (`sudo` cannot work),
+  and its process group is killed when the call ends.
+- `exec-home-read` — programs may read the home directory (not `~/.ssh` or
+  Peckboard's own config), and `HOME` is the real home. The probes look for
+  apps installed under it (`~/.local/bin`, npm / nvm prefixes, the pip user
+  site) and address `$HOME` directly; without it every home-installed app
+  reads as "not installed".
+- `paths` (read only) — `/var/lib/dpkg`, `/var/lib/apt`, `/var/cache/apt`,
+  `/var/lib/rpm`, `/var/lib/pacman`, `/var/lib/flatpak`: the package
+  databases the snapshot bracket, the dependency graph and the flatpak probe
+  read. The sandbox reads nothing under `/var` otherwise.
+- No `exec-network`: no plugin program downloads anything. Local installs
+  and upgrades run in an AI session; remote ones run over SSH.
+- `ssh` with hosts `*` — run commands on **remote** targets; the hosts are
+  whatever you register in the dashboard, so they cannot be listed up front.
+- `ssh-keys` — authenticate with a vault key by id (`Auth::KeyRef`) without
+  this plugin ever seeing key material, and fill the page's key dropdown
+  (`ssh_key_list`, metadata only).
+- `models` — the install picker's account + model catalog (metadata only,
+  thinking-capable models, filtered by core).
+- `sessions-write` — create the temporary install / upgrade / research
+  session (`is_temp`, in `~/peckboard-installs/app-manager`) and dispatch its
+  prompt.
+- `sessions-read` — poll that session's slim event tail (`{seq, kind,
+name}`, never payloads) and check that it still exists.
+- `user-authority` — serve the page's authenticated data routes as the
   signed-in user (`http.request.authed`).
-- `contribute_sidebar` — the App Manager sidebar entry.
-- `models_read` — the install picker's account+model catalog. Metadata only
-  (ids, display names, tiers, account ids), already filtered server-side to
-  thinking-capable models; never credentials or tokens.
-- `session_write` — create the temporary AI install session, and the research
-  session that fills a hand-added app's blanks in (`is_temp`, in the shared
-  `~/peckboard-installs/app-manager` folder core registers).
-- `session_dispatch` — dispatch the install or research prompt at it.
-- `session_read` — poll the session's slim event tail (`{seq, kind, name}`,
-  never payloads) to render progress.
+
+The sidebar item, the page route, the 18 authed routes and the eight tools
+are declarations in `manifest.json`, shown at consent.
+
+### Before 1.0.0
 
 **Upgrading from 0.4.0 (or earlier) re-triggers the approval prompt.** The
 permission set grew again (`models_read`, `session_write`,
@@ -183,12 +203,15 @@ catalog doesn't have.
 
 ### Local Target and Folder Scope
 
-`peckboard_exec_any` pins its cwd to the caller's folder, and a **global**
-sidebar page has no project or session to resolve one from. Core therefore
-falls back to the app data dir when the caller holds full user authority and
-carried no folder scope (see `exec_impl` in `src/plugin/host.rs` in the core
-repo). An MCP tool call still refuses — its per-folder floor is what keeps a
-plugin tool inside the calling session's reach.
+A local program runs with the caller's folder as its working directory and
+writable root: the calling session's folder for an MCP tool call, and none
+(only the call's temp directory) for the global sidebar page. Peckboard
+refuses plugin programs while that folder is your **home directory** or `/`
+(a program could change shell start-up files there) unless the operator
+allows App Manager to run programs unsandboxed; App Manager answers that
+refusal with what happened and what to do (use a session in a project
+folder or the sidebar page, or ask the operator) — see
+`explainLocalExecError` in `src/exec.ts`.
 
 ## Targets
 
@@ -333,7 +356,7 @@ arm one on its own say-so. Everything an agent writes is validated exactly as
 a person's input is — an invalid binary or a non-https site comes back as a
 tool error and the record is untouched.
 
-## Installs Are Detached Jobs — and Local Installs Run in an AI Session
+## Remote Installs Are Detached Jobs — Local Installs Run in an AI Session
 
 `app_install`/`app_remove` don't block until completion — plugin calls are
 synchronous and bounded by `call_timeout_secs`, and an `ollama`/`docker`
@@ -365,7 +388,13 @@ name}` — core never exposes event payloads to plugins), so the page
 **Remote installs and every removal stay deterministic scripts.** An AI
 session runs on the Peckboard host and has no path to a remote target's
 SSH credentials; and removal is destructive, so a scripted `apt remove` is
-preferred over an agent. Those paths keep the original shape:
+preferred over an agent.
+
+**A local removal runs inside its call** (up to 240 s): a sandboxed plugin
+program cannot outlive the call, so there is no detached job on the local
+host. The output's last 200 lines and the exit code are kept on the job
+record, and the next `app_status` poll settles the job like any other.
+Remote jobs keep the original shape:
 
 1. The catalog recipe is wrapped and launched with `nohup sh -c '...' >
 <logfile> 2>&1 &`, its PID captured.
@@ -393,11 +422,13 @@ way:
     snapshot(before) → install → snapshot(after) → delta = added packages
 
 Snapshots dump `name + version` per line (`dpkg-query -W`, `rpm -qa --qf`,
-`pacman -Q`) into `/tmp` files next to the job's logfile, through the same
-target abstraction as everything else (`src/exec.ts`). When a poll first
+`pacman -Q`) through the same target abstraction as everything else
+(`src/exec.ts`): on a remote target into `/tmp` files next to the job's
+logfile, on the local host into the plugin store (collection `snapshots`),
+because a sandboxed program's files do not outlive its call. When a poll
+first observes the job's terminal state, the pair is read and deleted and the
+delta becomes a record in the `installs` collection
 observes the job's terminal state, the two files are read and deleted in
-one exec and the delta becomes a record in the `installs` collection
-(`src/provenance.ts`), keyed `<target_id>:<app_id>` — a re-install
 supersedes, a successful remove deletes. `app_list` and the dashboard
 surface it: the app row notes its package-DB version next to the probed
 binary version, and the packages that arrived with it render as a
@@ -513,21 +544,25 @@ Recipes that need root use `sudo -A`, matching the core convention (see
   session, so the askpass bridge works — the password prompt appears as a
   masked dialog in the session tab (the dashboard flags it as "waiting for
   your answer" and links there).
-- **Script installs/removals**: a plugin's own exec calls do not have the
-  askpass bridge wired in, so `sudo -A` fails cleanly with sudo's own
-  stderr (e.g. "a password is required") rather than hanging — that
-  message shows up in the job's log tail via `app_status`.
+- **Script installs/removals** on a remote target: a plugin's own exec calls
+  do not have the askpass bridge wired in, so `sudo -A` fails cleanly with
+  sudo's own stderr (e.g. "a password is required") rather than hanging —
+  that message shows up in the job's log tail via `app_status`. Passwordless
+  sudo works.
+- **Local removals**: the plugin sandbox sets `no_new_privs`, so `sudo`
+  cannot work at all; the log tail says so and what to do (remove by hand,
+  or have the operator allow App Manager to run programs unsandboxed).
 
 ## Build
 
 ```bash
-./build.sh
-# or: npm install && npm run build
+npm ci
+npm run build   # peck-plugin-build (from peckboard-plugin-sdk) -> dist/app-manager.wasm
 ```
 
-Requires `extism-js` on PATH. Output: `dist/plugin.wasm`. Copy it to
-`<dataDir>/plugins/app-manager.wasm` (the file stem is the plugin id)
-and approve it in Settings → Plugins.
+CI builds the component with the SDK's reusable workflow
+(`.github/workflows/release.yml`); a `v<version>` tag publishes it. Install
+it from the Peckboard plugin registry and grant it in Settings → Plugins.
 
 ## Renamed from linux-app-manager
 

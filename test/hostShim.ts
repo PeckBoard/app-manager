@@ -1,8 +1,11 @@
-// Shared in-memory Host/Memory shim for vitest, simulating the Extism ABI
-// (offset in, offset out; JSON strings in a buffer table) — same shape as
-// ssh-fleet's test/defer.test.ts installHost, factored out here since three
-// test files in this plugin need it (targets/jobs/tools all touch the
-// data_store, and jobs/tools also touch exec).
+// Shared fake Peckboard host for vitest: installs fake host functions through
+// the SDK's `setHostFunctionsForTesting` (same names and JSON shapes the
+// component imports), backed by a plain object store. A mock may THROW a
+// string to simulate a failed host call — `denied: …` is what the capability
+// guard says when the operator's grant is narrower than the manifest; the SDK
+// turns it into a `HostError`, exactly as inside the component.
+
+import { setHostFunctionsForTesting } from "peckboard-plugin-sdk";
 
 export type Store = Record<string, Record<string, any>>;
 
@@ -20,110 +23,100 @@ export interface HostMocks {
   sessionEvents?: (input: any) => any;
   listSessionsBrief?: () => any;
   callerScope?: () => any;
+  /** Host functions (without the `peckboard_` prefix) that answer with
+   * `denied: <name> is not granted`, as the guard does for a narrower grant. */
+  denied?: string[];
 }
 
-export function installHost(store: Store, mocks: HostMocks = {}): Store {
-  const bufs = new Map<bigint, string>();
-  let next = 1n;
-  const put = (s: string): bigint => {
-    const off = next++;
-    bufs.set(off, s);
-    return off;
-  };
-  const read = (off: bigint) => JSON.parse(bufs.get(off)!);
+/** Every host function the plugin calls (without the `peckboard_` prefix). */
+export const HOST_FUNCTIONS = [
+  "store_get",
+  "store_put",
+  "store_list",
+  "store_delete",
+  "exec_any",
+  "ssh_exec",
+  "ssh_key_list",
+  "list_models",
+  "create_session",
+  "dispatch_capture",
+  "session_events",
+  "list_sessions_brief",
+  "caller_scope",
+] as const;
 
-  const fns: Record<string, (off: bigint) => bigint> = {
-    peckboard_store_get: (off) => {
-      const { collection, key } = read(off);
-      return put(JSON.stringify({ value: store[collection]?.[key] ?? null }));
-    },
-    peckboard_store_put: (off) => {
-      const { collection, key, data } = read(off);
+/** Every host call made since the last `installHost`, in order. */
+export const hostCalls: { name: string; input: any }[] = [];
+
+export function installHost(store: Store, mocks: HostMocks = {}): Store {
+  hostCalls.length = 0;
+  const fns: Record<string, (input: any) => any> = {
+    store_get: ({ collection, key }) => ({
+      value: store[collection]?.[key] ?? null,
+    }),
+    store_put: ({ collection, key, data }) => {
       (store[collection] ||= {})[key] = data;
-      return put(JSON.stringify({ ok: true }));
+      return { ok: true };
     },
-    peckboard_store_list: (off) => {
-      const { collection } = read(off);
-      const items = Object.entries(store[collection] ?? {}).map(
-        ([key, value]) => ({ key, value }),
-      );
-      return put(JSON.stringify({ items }));
-    },
-    peckboard_store_delete: (off) => {
-      const { collection, key } = read(off);
+    store_list: ({ collection }) => ({
+      items: Object.entries(store[collection] ?? {}).map(([key, value]) => ({
+        key,
+        value,
+      })),
+    }),
+    store_delete: ({ collection, key }) => {
       if (store[collection]) delete store[collection][key];
-      return put(JSON.stringify({ ok: true }));
+      return { ok: true };
     },
-    peckboard_exec_any: (off) => {
-      const input = read(off);
-      const result = mocks.execAny
+    exec_any: (input) =>
+      mocks.execAny
         ? mocks.execAny(input)
-        : { error: "no execAny mock installed" };
-      return put(JSON.stringify(result));
-    },
-    peckboard_ssh_exec: (off) => {
-      const input = read(off);
-      const result = mocks.sshExec
+        : { error: "no execAny mock installed" },
+    ssh_exec: (input) =>
+      mocks.sshExec
         ? mocks.sshExec(input)
-        : { error: "no sshExec mock installed" };
-      return put(JSON.stringify(result));
-    },
-    peckboard_ssh_probe: () =>
-      put(JSON.stringify({ error: "no sshProbe mock installed" })),
-    peckboard_ssh_key_list: () => {
-      const result = mocks.sshKeyList ? mocks.sshKeyList() : { keys: [] };
-      return put(JSON.stringify(result));
-    },
-    peckboard_list_models: () => {
-      const result = mocks.listModels
+        : { error: "no sshExec mock installed" },
+    ssh_key_list: () => (mocks.sshKeyList ? mocks.sshKeyList() : { keys: [] }),
+    list_models: () =>
+      mocks.listModels
         ? mocks.listModels()
-        : { error: "no listModels mock installed" };
-      return put(JSON.stringify(result));
-    },
-    peckboard_create_session: (off) => {
-      const input = read(off);
-      const result = mocks.createSession
+        : { error: "no listModels mock installed" },
+    create_session: (input) =>
+      mocks.createSession
         ? mocks.createSession(input)
-        : { error: "no createSession mock installed" };
-      return put(JSON.stringify(result));
-    },
-    peckboard_dispatch_capture: (off) => {
-      const input = read(off);
-      const result = mocks.dispatchCapture
+        : { error: "no createSession mock installed" },
+    dispatch_capture: (input) =>
+      mocks.dispatchCapture
         ? mocks.dispatchCapture(input)
-        : { error: "no dispatchCapture mock installed" };
-      return put(JSON.stringify(result));
-    },
-    peckboard_session_events: (off) => {
-      const input = read(off);
-      const result = mocks.sessionEvents
+        : { error: "no dispatchCapture mock installed" },
+    session_events: (input) =>
+      mocks.sessionEvents
         ? mocks.sessionEvents(input)
-        : { error: "no sessionEvents mock installed" };
-      return put(JSON.stringify(result));
-    },
-    peckboard_list_sessions_brief: () => {
-      const result = mocks.listSessionsBrief
-        ? mocks.listSessionsBrief()
-        : { sessions: [] };
-      return put(JSON.stringify(result));
-    },
-    peckboard_caller_scope: () => {
-      const result = mocks.callerScope
+        : { error: "no sessionEvents mock installed" },
+    list_sessions_brief: () =>
+      mocks.listSessionsBrief ? mocks.listSessionsBrief() : { sessions: [] },
+    caller_scope: () =>
+      mocks.callerScope
         ? mocks.callerScope()
         : {
             folder_id: null,
             project_id: null,
             session_id: null,
             authority: true,
-          };
-      return put(JSON.stringify(result));
-    },
+          },
   };
 
-  (globalThis as any).Host = { getFunctions: () => fns };
-  (globalThis as any).Memory = {
-    fromString: (s: string) => ({ offset: put(s) }),
-    find: (off: bigint) => ({ readString: () => bufs.get(off)! }),
-  };
+  const table: Record<string, (raw: string) => string> = {};
+  for (const name of HOST_FUNCTIONS) {
+    table[name] = (raw: string) => {
+      const input = JSON.parse(raw || "{}");
+      hostCalls.push({ name, input });
+      if (mocks.denied?.includes(name)) {
+        throw `denied: ${name} is not granted to plugin 'app-manager'`;
+      }
+      return JSON.stringify(fns[name](input));
+    };
+  }
+  setHostFunctionsForTesting(table);
   return store;
 }

@@ -370,6 +370,17 @@ export function friendlyError(raw: unknown): string {
   if (!msg) return "Something went wrong, and the target gave no reason.";
 
   const low = msg.toLowerCase();
+  // Our own explanation of a refused local program (exec.ts) is already a
+  // full sentence; keep it ahead of the SSH/sudo heuristics below.
+  if (msg.startsWith("App Manager could not run")) return msg;
+  if (low.includes("no new privileges")) {
+    return (
+      "This step needs root, which a sandboxed plugin program on the local host cannot get. Do it by " +
+      "hand, or have the operator allow App Manager to run programs unsandboxed in Settings → Plugins → " +
+      "App Manager. Details: " +
+      msg
+    );
+  }
   if (
     low.includes("askpass") ||
     low.includes("a password is required") ||

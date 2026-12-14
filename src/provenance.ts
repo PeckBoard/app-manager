@@ -28,6 +28,12 @@
 // but the app binary itself never enters the package database (see
 // trackingState / view.ts for how that's surfaced honestly).
 //
+// On the LOCAL host the bracket is taken by the plugin around the install
+// session (installSession.ts), and a plugin program's files do not outlive
+// its call (private temp dir, no /tmp): there the listing is captured from
+// the program's output and kept in the store (collection `snapshots`) until
+// it is consumed — see takeSnapshot / fetchSnapshotPair.
+//
 // Everything above the exec/store calls is pure and unit-tested in
 // test/provenance.test.ts, same split as jobs.ts.
 
@@ -39,6 +45,7 @@ import { JobRecord, shQuote } from "./jobs";
 import { TargetRecord } from "./targets";
 
 const COLLECTION = "installs";
+const SNAPSHOT_COLLECTION = "snapshots";
 const SNAPSHOT_FAILED_SENTINEL = "PECKBOARD_SNAPSHOT_FAILED";
 const SNAPSHOT_SEPARATOR = "PECKBOARD_SNAPSHOT_SEPARATOR";
 const FETCH_TIMEOUT_SECS = 20;
@@ -329,6 +336,85 @@ export function listInstallRecords(targetId: string): InstallRecord[] {
     .filter((r) => r && r.target_id === targetId)
     .sort((a, b) => a.app_id.localeCompare(b.app_id));
 }
+// --- snapshot bracket I/O -----------------------------------------------------
+
+function snapshotKey(jobId: string, which: "before" | "after"): string {
+  return `${jobId}.${which}`;
+}
+
+/**
+ * Take one bracket snapshot of the target's package database for a job.
+ * Remote: written to a file on the target (buildSnapshotStep), read back by
+ * fetchSnapshotPair. Local: a plugin program's files do not outlive its call,
+ * so the listing is captured from its output and kept in the store until
+ * consumed; a failed listing stores the failure sentinel (→ "unknown").
+ */
+export function takeSnapshot(
+  target: TargetRecord,
+  pm: PackageManager,
+  jobId: string,
+  which: "before" | "after",
+  timeoutSecs: number,
+): void {
+  if (target.kind !== "local") {
+    runOnTarget(
+      target,
+      buildSnapshotStep(pm, snapshotPathFor(jobId, which)),
+      timeoutSecs,
+    );
+    return;
+  }
+  let text = SNAPSHOT_FAILED_SENTINEL;
+  try {
+    const res = runOnTarget(target, snapshotCommandFor(pm), timeoutSecs);
+    if (res.ok && !res.truncated && res.stdout.trim()) text = res.stdout;
+  } catch {
+    /* keep the failure sentinel */
+  }
+  storePut(SNAPSHOT_COLLECTION, snapshotKey(jobId, which), text);
+}
+
+/** Read a job's snapshot pair and drop it (the bracket is consumed exactly
+ * once); null when it could not be read at all. A missing half reads as an
+ * empty text, which parses to "unknown". */
+export function fetchSnapshotPair(
+  target: TargetRecord,
+  jobId: string,
+): { before: string; after: string } | null {
+  if (target.kind === "local") {
+    const before = storeGet(SNAPSHOT_COLLECTION, snapshotKey(jobId, "before"));
+    const after = storeGet(SNAPSHOT_COLLECTION, snapshotKey(jobId, "after"));
+    dropSnapshots(target, jobId, FETCH_TIMEOUT_SECS);
+    return {
+      before: typeof before === "string" ? before : "",
+      after: typeof after === "string" ? after : "",
+    };
+  }
+  const res = runOnTarget(
+    target,
+    buildSnapshotFetchScript(jobId),
+    FETCH_TIMEOUT_SECS,
+  );
+  return res.ok && !res.truncated ? splitSnapshotPair(res.stdout) : null;
+}
+
+/** Drop a job's snapshot pair without reading it (a failed job). */
+export function dropSnapshots(
+  target: TargetRecord,
+  jobId: string,
+  timeoutSecs: number,
+): void {
+  if (target.kind === "local") {
+    storeDelete(SNAPSHOT_COLLECTION, snapshotKey(jobId, "before"));
+    storeDelete(SNAPSHOT_COLLECTION, snapshotKey(jobId, "after"));
+    return;
+  }
+  runOnTarget(
+    target,
+    `rm -f ${shQuote(snapshotPathFor(jobId, "before"))} ${shQuote(snapshotPathFor(jobId, "after"))}`,
+    timeoutSecs,
+  );
+}
 
 /**
  * Called exactly when a poll first observes a job leaving "running" (see
@@ -387,13 +473,7 @@ export function settleJobProvenance(
     unknownNote = NO_BRACKET_NOTE;
   } else {
     try {
-      const res = runOnTarget(
-        target,
-        buildSnapshotFetchScript(job.id),
-        FETCH_TIMEOUT_SECS,
-      );
-      const pair =
-        res.ok && !res.truncated ? splitSnapshotPair(res.stdout) : null;
+      const pair = fetchSnapshotPair(target, job.id);
       if (pair) {
         before = parseSnapshot(pair.before);
         after = parseSnapshot(pair.after);
