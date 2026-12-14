@@ -1,6 +1,6 @@
 {
   "name": "peckboard-app-manager-plugin",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Peckboard component plugin — list, install, upgrade and remove common applications on Linux targets (the local host and configured SSH hosts) via MCP tools and a dashboard page",
   "type": "module",

@@ -31,7 +31,7 @@ export function storeDelete(collection: string, key: string): void {
   hostCall("peckboard_store_delete", { collection, key });
 }
 
-// --- programs (capability `exec.any`; `exec-home-read`, `paths`) ----------
+// --- programs (capability `exec.any`; `exec-real-home`, `paths`) ----------
 
 export interface ExecResult {
   exit_code: number | null;

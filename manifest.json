@@ -1,14 +1,14 @@
 {
   "id": "app-manager",
   "name": "App Manager",
-  "version": "1.0.0",
-  "description": "Lists, installs, upgrades and removes common applications (git, Claude Code, cursor-agent, Ollama, Node.js, Docker, ripgrep, Python 3, pip and more) on Linux and macOS targets — the local Peckboard host and any remote SSH hosts you register — plus pip-namespace Python packages (graphifyy), labelled distinctly because pip's namespace is separate from the distro package database. Installs and upgrades on the LOCAL host run through a TEMPORARY AI SESSION on a user-picked account + model (thinking-capable models only), in the folder ~/peckboard-installs/app-manager; the plugin records provenance itself with package-database snapshots taken around the session. On the local host the plugin itself runs only read-only probes (is it installed, which version, the package database and dependency graph) and removals, as sandboxed programs (exec.any: any program, through sh -c; reads of the home directory so home-installed apps are found; read access to the package databases under /var/lib; no network). A removal that needs root (sudo) or writes outside the sandbox fails with a message unless the operator allows App Manager to run programs unsandboxed. On remote targets installs and removals run real package-manager commands (apt/dnf/pacman/zypper), vendor installer scripts, or pip over SSH as the connecting user, using sudo -A for steps that need root; any host you register can be reached (ssh *), with a key from the vault. The dashboard picks a target, shows what is installed, follows install progress live and browses each app's dependency graph. Apps outside the catalog can be ADDED BY HAND in the dashboard: on the local host the install session identifies the software (searching the web when it does not know it) and downloads only from official sources; on a remote target it runs the install command the person typed for that app — user-authored shell run verbatim on the target, the one thing this plugin runs that is not a static catalog recipe. An app added with blanks has them FILLED IN by a temporary research session (and by the install session on its way out), which reports what it found through the app_record_details tool: blank entries only, never overwriting what a person typed, and any install/remove command it proposes is stored as a SUGGESTION that only becomes runnable when someone accepts it in the dashboard.",
+  "version": "1.0.1",
+  "description": "Lists, installs, upgrades and removes common applications (git, Claude Code, cursor-agent, Ollama, Node.js, Docker, ripgrep, Python 3, pip and more) on Linux and macOS targets — the local Peckboard host and any remote SSH hosts you register — plus pip-namespace Python packages (graphifyy), labelled distinctly because pip's namespace is separate from the distro package database. Installs and upgrades on the LOCAL host run through a TEMPORARY AI SESSION on a user-picked account + model (thinking-capable models only), in the folder ~/peckboard-installs/app-manager; the plugin records provenance itself with package-database snapshots taken around the session. On the local host the plugin itself runs only read-only probes (is it installed, which version, the package database and dependency graph) and removals, as sandboxed programs (exec.any: any program, through sh -c; HOME is the real home directory, but only the places apps install under it are readable: ~/.local/bin, ~/.local/lib, the Claude Code, cursor-agent, OrcaSlicer and flatpak directories under ~/.local/share, ~/.nvm and ~/.npm-global; read access to the package databases under /var/lib; no network). A removal that needs root (sudo) or writes outside the sandbox fails with a message unless the operator allows App Manager to run programs unsandboxed. On remote targets installs and removals run real package-manager commands (apt/dnf/pacman/zypper), vendor installer scripts, or pip over SSH as the connecting user, using sudo -A for steps that need root; any host you register can be reached (ssh *), with a key from the vault. The dashboard picks a target, shows what is installed, follows install progress live and browses each app's dependency graph. Apps outside the catalog can be ADDED BY HAND in the dashboard: on the local host the install session identifies the software (searching the web when it does not know it) and downloads only from official sources; on a remote target it runs the install command the person typed for that app — user-authored shell run verbatim on the target, the one thing this plugin runs that is not a static catalog recipe. An app added with blanks has them FILLED IN by a temporary research session (and by the install session on its way out), which reports what it found through the app_record_details tool: blank entries only, never overwriting what a person typed, and any install/remove command it proposes is stored as a SUGGESTION that only becomes runnable when someone accepts it in the dashboard.",
   "concurrency": 1,
   "deadline_secs": 300,
   "capabilities": [
     "store",
     "exec.any",
-    "exec-home-read",
+    "exec-real-home",
     "paths",
     "ssh",
     "ssh-keys",
@@ -19,6 +19,38 @@
   ],
   "hooks": ["mcp.tool.invoke", "http.request.before", "http.request.authed"],
   "paths": [
+    {
+      "prefix": "~/.local/bin",
+      "mode": "read"
+    },
+    {
+      "prefix": "~/.local/lib",
+      "mode": "read"
+    },
+    {
+      "prefix": "~/.local/share/claude",
+      "mode": "read"
+    },
+    {
+      "prefix": "~/.local/share/cursor-agent",
+      "mode": "read"
+    },
+    {
+      "prefix": "~/.local/share/orca-slicer",
+      "mode": "read"
+    },
+    {
+      "prefix": "~/.local/share/flatpak",
+      "mode": "read"
+    },
+    {
+      "prefix": "~/.nvm",
+      "mode": "read"
+    },
+    {
+      "prefix": "~/.npm-global",
+      "mode": "read"
+    },
     {
       "prefix": "/var/lib/dpkg",
       "mode": "read"

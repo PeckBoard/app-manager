@@ -2,9 +2,11 @@
 // catalog entry runs the same way regardless of where it runs.
 //   - local:  exec_any, via `sh -c <script>`, as a sandboxed plugin program
 //             (Peckboard's plugin exec profile: cleared environment, private
-//             temp dir, reads limited to system locations, the home directory
-//             (`exec-home-read`) and the granted package-database paths,
-//             writes to the caller's folder and the temp dir, no network; the
+//             temp dir, `HOME` = the real home (`exec-real-home`), reads
+//             limited to system locations and the granted `paths` (the app
+//             install dirs under the home directory and the package
+//             databases), writes to the caller's folder and the temp dir, no
+//             network; the
 //             program's process group is killed when the call ends).
 //   - remote: the ssh host functions, authenticating with a vault key_id.
 

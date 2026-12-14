@@ -18,6 +18,8 @@ import {
   installRecipeFor,
   packagesFor,
   removeRecipeFor,
+  ORCA_HOME_CHECK,
+  ORCA_WRAPPER_WRITE,
 } from "../src/catalog";
 
 const PMS = ["apt", "dnf", "pacman", "zypper"] as const;
@@ -139,8 +141,12 @@ describe("catalog", () => {
       expect(install).toContain("apt-get download");
       expect(install).toContain("dpkg-deb -x");
       expect(install).toContain("libGLU.so.1:deb) echo libglu1-mesa ;;");
-      expect(install).toContain(
-        'export LD_LIBRARY_PATH="$HOME/.local/share/orca-slicer/extra-lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\\nexec "$HOME/.local/share/orca-slicer/AppRun" "$@"',
+      // The wrapper is written with the expanded install dir, after a
+      // home-path check that runs before anything is downloaded.
+      expect(install).toContain(ORCA_WRAPPER_WRITE);
+      expect(install.indexOf(ORCA_HOME_CHECK)).toBeGreaterThan(-1);
+      expect(install.indexOf(ORCA_HOME_CHECK)).toBeLessThan(
+        install.indexOf("curl"),
       );
       expect(spawnSync("sh", ["-n", "-c", install]).status).toBe(0);
       expect(app.remove.vendor).toContain("$HOME/.local/share/orca-slicer");
@@ -149,6 +155,67 @@ describe("catalog", () => {
       expect(app.detect).toContain("flatpak info com.orcaslicer.OrcaSlicer");
     });
   });
+
+    describe("orca-slicer wrapper", () => {
+      const fragment = ORCA_HOME_CHECK + ORCA_WRAPPER_WRITE;
+      function runIn(home: string) {
+        mkdirSync(join(home, ".local", "bin"), { recursive: true });
+        return spawnSync("sh", ["-c", "set -e; " + fragment], {
+          env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home },
+          encoding: "utf8",
+        });
+      }
+
+      it("holds the absolute install dir, never $HOME, and runs AppRun from it", () => {
+        const root = mkdtempSync(join(tmpdir(), "orca-wrap-"));
+        try {
+          const home = join(root, "home dir $x");
+          const r = runIn(home);
+          expect(r.status, r.stderr).toBe(0);
+          const wrapper = join(home, ".local", "bin", "orca-slicer");
+          const dir = join(home, ".local", "share", "orca-slicer");
+          const text = readFileSync(wrapper, "utf8");
+          expect(text).toBe(
+            "#!/bin/sh\n" +
+              `D='${dir}'\n` +
+              'export LD_LIBRARY_PATH="$D/extra-lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n' +
+              'exec "$D/AppRun" "$@"\n',
+          );
+          expect(text).not.toContain("HOME");
+          // Run it with a different HOME: it still finds AppRun by path.
+          mkdirSync(dir, { recursive: true });
+          writeFileSync(
+            join(dir, "AppRun"),
+            '#!/bin/sh\necho "lib=$LD_LIBRARY_PATH args=$*"\n',
+          );
+          chmodSync(join(dir, "AppRun"), 0o755);
+          chmodSync(wrapper, 0o755);
+          const out = execFileSync(wrapper, ["--slice", "1"], {
+            env: { PATH: "/usr/bin:/bin", HOME: "/nonexistent" },
+            encoding: "utf8",
+          });
+          expect(out).toBe(`lib=${dir}/extra-lib args=--slice 1\n`);
+        } finally {
+          rmSync(root, { recursive: true, force: true });
+        }
+      });
+
+      it("refuses a home path containing a single quote and writes nothing", () => {
+        const root = mkdtempSync(join(tmpdir(), "orca-wrap-"));
+        try {
+          const home = join(root, "it's");
+          const r = runIn(home);
+          expect(r.status).toBe(1);
+          expect(r.stderr).toContain("contains a single quote");
+          expect(r.stderr).toContain("nothing was installed");
+          expect(() =>
+            readFileSync(join(home, ".local", "bin", "orca-slicer")),
+          ).toThrow();
+        } finally {
+          rmSync(root, { recursive: true, force: true });
+        }
+      });
+    });
 
   it("print-bridge installs a user-local binary, token and systemd user unit", () => {
     const app = findApp("print-bridge")!;

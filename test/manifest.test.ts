@@ -151,8 +151,29 @@ describe("capabilities", () => {
     expect(manifest.capabilities).not.toContain("exec-network");
     expect(manifest.capabilities).not.toContain("exec");
     expect(manifest.ssh.hosts).toEqual(["*"]);
-    // Read-only package databases: never a write grant.
+    // Read-only package databases and install dirs: never a write grant.
     for (const p of manifest.paths) expect(p.mode).toBe("read");
+  });
+
+  it("has the real HOME without reading the whole home directory", () => {
+    // exec-real-home sets HOME; only the install locations the probes need
+    // are readable, never the home directory itself or its credential
+    // stores (~/.ssh, ~/.aws, ~/.config).
+    expect(manifest.capabilities).toContain("exec-real-home");
+    expect(manifest.capabilities).not.toContain("exec-home-read");
+    const home = manifest.paths
+      .map((p) => p.prefix)
+      .filter((p) => p.startsWith("~"));
+    expect(home).toEqual([
+      "~/.local/bin",
+      "~/.local/lib",
+      "~/.local/share/claude",
+      "~/.local/share/cursor-agent",
+      "~/.local/share/orca-slicer",
+      "~/.local/share/flatpak",
+      "~/.nvm",
+      "~/.npm-global",
+    ]);
   });
 
   it("keeps the old call timeout as the deadline and one instance", () => {

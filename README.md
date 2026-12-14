@@ -18,7 +18,7 @@ It ships both an MCP tool surface (catalog, target abstraction, `app_*`
 tools) and an **App Manager dashboard page** reachable from the sidebar.
 
 ## Capabilities (1.0.0)
-
+## Capabilities (1.0.1)
 1.0.0 is the port to Peckboard's component plugin runtime (`manifest.json`,
 built with `peckboard-plugin-sdk`). The operator grants these at install; a
 grant may be narrower, and a call the grant does not cover fails with
@@ -32,13 +32,25 @@ grant may be narrower, and a call the grant does not cover fails with
   person typed. Every program runs in Peckboard's **plugin sandbox**:
   cleared environment, a private temp directory, writes only to the calling
   session's folder and that temp directory, no root (`sudo` cannot work),
-  and its process group is killed when the call ends.
-- `exec-home-read` — programs may read the home directory (not `~/.ssh` or
-  Peckboard's own config), and `HOME` is the real home. The probes look for
-  apps installed under it (`~/.local/bin`, npm / nvm prefixes, the pip user
-  site) and address `$HOME` directly; without it every home-installed app
-  reads as "not installed".
-- `paths` (read only) — `/var/lib/dpkg`, `/var/lib/apt`, `/var/cache/apt`,
+  and its process group is killed when the call ends. The consent screen
+  leaves `exec.any` unticked by default: until the operator ticks it, every
+  local probe is denied (remote targets still work).
+- `exec-real-home` — `HOME` is the real home directory (the probes address
+  `$HOME/.local/...`), without reading the rest of it: programs read only
+  what `paths` grants below. `~/.ssh`, `~/.aws`, `~/.config` and every other
+  directory of the home stay unreadable. (1.0.0 asked for `exec-home-read`,
+  the whole home directory.)
+- `paths` (read only) — where the probes look for apps installed under the
+  home directory: `~/.local/bin` (wrappers and the Claude Code, cursor-agent,
+  mcpx, print-bridge, homekit-bridge and OrcaSlicer launchers),
+  `~/.local/lib` (the pip user site for graphifyy, homekit-bridge's bundle
+  and private Node), `~/.local/share/claude`, `~/.local/share/cursor-agent`,
+  `~/.local/share/orca-slicer` (what those launchers run),
+  `~/.local/share/flatpak` (user flatpak installs), `~/.nvm` and
+  `~/.npm-global` (npm / nvm prefixes for Claude Code and Node.js). A
+  hand-added app installed somewhere else under the home directory reads as
+  installed (`command -v` finds it on the server's `PATH`) but shows no
+  version (its version probe cannot run). And `/var/lib/dpkg`, `/var/lib/apt`, `/var/cache/apt`,
   `/var/lib/rpm`, `/var/lib/pacman`, `/var/lib/flatpak`: the package
   databases the snapshot bracket, the dependency graph and the flatpak probe
   read. The sandbox reads nothing under `/var` otherwise.

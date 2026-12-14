@@ -163,6 +163,20 @@ const ORCA_FIX_LIBS = [
   "fi",
 ].join("\n");
 
+/** OrcaSlicer's wrapper holds the EXPANDED install dir (`D='/home/u/…'`),
+ * not `$HOME`: print-farm runs it with `HOME` = the real home only because
+ * it has to, and a literal path keeps it working with nothing but a `paths`
+ * read grant on ~/.local/share/orca-slicer. The path is single-quoted in the
+ * wrapper, so a home path containing a single quote is refused up front
+ * (ORCA_HOME_CHECK, before anything is downloaded). */
+export const ORCA_HOME_CHECK =
+  "case \"$HOME\" in *\\'*) echo \"OrcaSlicer: the home directory path ($HOME) " +
+  "contains a single quote, which the ~/.local/bin/orca-slicer wrapper cannot hold; " +
+  'nothing was installed" >&2; exit 1 ;; esac; ';
+export const ORCA_WRAPPER_WRITE =
+  'printf \'#!/bin/sh\\nD=%s\\nexport LD_LIBRARY_PATH="$D/extra-lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\\nexec "$D/AppRun" "$@"\\n\' ' +
+  '"\'$HOME/.local/share/orca-slicer\'" > "$HOME/.local/bin/orca-slicer"; ';
+
 /** OrcaSlicer's vendor install: resolve the latest GitHub release tag via the
  * /releases/latest redirect, download that release's Ubuntu 24.04 AppImage
  * for this arch, and EXTRACT it (`--appimage-extract` needs no FUSE, which
@@ -173,6 +187,7 @@ const ORCA_FIX_LIBS = [
  * it needs neither flatpak nor a configured remote on the target. */
 const ORCA_SLICER_INSTALL =
   "set -e; " +
+  ORCA_HOME_CHECK +
   'case "$(uname -m)" in x86_64) arch="" ;; aarch64|arm64) arch="_aarch64" ;; ' +
   '*) echo "OrcaSlicer: unsupported architecture $(uname -m)" >&2; exit 1 ;; esac; ' +
   "tag=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/SoftFever/OrcaSlicer/releases/latest); " +
@@ -188,7 +203,7 @@ const ORCA_SLICER_INSTALL =
   'mv "$tmp/squashfs-root" "$HOME/.local/share/orca-slicer"; ' +
   'if [ -d "$tmp/extra-lib" ]; then mv "$tmp/extra-lib" "$HOME/.local/share/orca-slicer/extra-lib"; fi; ' +
   'echo "$ver" > "$HOME/.local/share/orca-slicer/VERSION"; ' +
-  'printf \'#!/bin/sh\\nexport LD_LIBRARY_PATH="$HOME/.local/share/orca-slicer/extra-lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\\nexec "$HOME/.local/share/orca-slicer/AppRun" "$@"\\n\' > "$HOME/.local/bin/orca-slicer"; ' +
+  ORCA_WRAPPER_WRITE +
   'chmod +x "$HOME/.local/bin/orca-slicer"; ' +
   'rm -rf "$tmp"\n' +
   ORCA_FIX_LIBS;
